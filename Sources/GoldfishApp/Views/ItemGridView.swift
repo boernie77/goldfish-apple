@@ -52,6 +52,9 @@ struct ItemGridView: View {
     #endif
     @State private var folders: [FolderTile] = []
     @State private var items: [Item] = []
+    /// Bilder der aktuellen Ebene (Bilder-Bibliotheken, Server 1.6.12+).
+    @State private var images: [LibraryImage] = []
+    @State private var imageViewer: ImageViewerStart?
     @State private var search = ""
     @State private var errorMessage: String?
     @State private var isLoading = true
@@ -169,6 +172,63 @@ struct ItemGridView: View {
     }
     private var displayedItems: [Item] {
         items.filter { AlphabetSidebar.matches($0.displayTitle, alphaFilter) }
+    }
+    private var displayedImages: [LibraryImage] {
+        images.filter { AlphabetSidebar.matches($0.title, alphaFilter) }
+    }
+
+    /// „🖼 N Ordner mit Bildern · M Bilder" der sichtbaren Ebene (Browser
+    /// `showImageLevelSummary`) — nil außerhalb von Bilder-Bibliotheken oder wenn leer.
+    private var imageSummaryLabel: String? {
+        guard library.isImagesLibrary else { return nil }
+        let folderCount = folders.filter { ($0.imageCount ?? 0) > 0 }.count
+        var parts: [String] = []
+        if folderCount > 0 { parts.append("\(folderCount) Ordner mit Bildern") }
+        if !images.isEmpty { parts.append("\(images.count) \(images.count == 1 ? "Bild" : "Bilder")") }
+        return parts.isEmpty ? nil : "🖼 " + parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var imageSection: some View {
+        if !displayedImages.isEmpty {
+            HStack(spacing: 16) {
+                Text("🖼 Bilder · \(displayedImages.count)")
+                    .font(.headline)
+                Button {
+                    imageViewer = ImageViewerStart(index: 0, slideshow: true)
+                } label: {
+                    Label("Diashow", systemImage: "play.fill")
+                }
+                #if os(tvOS)
+                .buttonStyle(.bordered)
+                #endif
+            }
+            #if os(tvOS)
+            .focusSection()
+            #endif
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(Array(displayedImages.enumerated()), id: \.element.id) { i, image in
+                    Button {
+                        imageViewer = ImageViewerStart(index: i, slideshow: false)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            PosterImage(url: client.imageThumbURL(imageId: image.id), aspect: 16.0 / 9.0,
+                                        placeholderSystemImage: "photo")
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text(image.title)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .foregroundStyle(.primary)
+                        }
+                        .frame(width: cardWidth)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            #if os(tvOS)
+            .focusSection()
+            #endif
+        }
     }
 
     // MARK: Ermittler-Katalog
@@ -440,6 +500,12 @@ struct ItemGridView: View {
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
                             }
+                            if let imageSummaryLabel {
+                                Text("· \(imageSummaryLabel)")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                             #if os(tvOS)
                             Spacer()
                             tvActionRow
@@ -478,6 +544,11 @@ struct ItemGridView: View {
                             #if os(tvOS)
                             .padding(.top, 24)
                             #endif
+
+                        // Bilder-Bibliotheken: Bilder dieser Ebene + Diashow-Knopf.
+                        imageSection
+                            .padding(.horizontal)
+                            .padding(.trailing, 60)
 
                         if !search.isEmpty {
                             SearchGenreSectionView(items: genreItems, libraryKind: library.kind)
@@ -762,6 +833,11 @@ struct ItemGridView: View {
         } message: {
             Text(randomError ?? "")
         }
+        .fullScreenCoverCompat(isPresented: Binding(get: { imageViewer != nil }, set: { if !$0 { imageViewer = nil } })) {
+            if let imageViewer {
+                ImageViewerView(images: displayedImages, start: imageViewer)
+            }
+        }
         #if os(macOS)
         .onChange(of: randomItem) { newValue in
             guard let newValue else { return }
@@ -833,7 +909,9 @@ struct ItemGridView: View {
     // Movies libraries never show folder tiles at all in the web app — every movie
     // lives in its own folder, so browsing is always flat (`flatView` in grid.js is
     // forced true for `kind==="movies"`). TV/private libraries do use folder tiles.
-    private var effectivelyShowsFolderTiles: Bool { showsFolderTiles && (!library.isMovies || forcedFolderView) }
+    private var effectivelyShowsFolderTiles: Bool {
+        showsFolderTiles && (!library.isMovies || forcedFolderView || library.isImagesLibrary)
+    }
 
     private func load() async {
         isLoading = items.isEmpty && folders.isEmpty
@@ -877,7 +955,9 @@ struct ItemGridView: View {
             // blieben dadurch unsichtbar). Gleiche Behandlung wie eine aktive Suche.
             // Flache Sort-Modi (Zuletzt abgespielt/Hinzugefügt/Laufzeit) gehören in
             // dieselbe Kategorie wie Suche/Favoriten — siehe `ItemSort.isFlatSortMode`.
-            let isFlat = sort.isFlatSortMode
+            // Bilder-Bibliotheken flatten nie (Browser 1.6.20): Flat-Sorts sortieren dort die
+            // sichtbare Ebene statt die Ordner-Struktur zu übergehen.
+            let isFlat = sort.isFlatSortMode && !library.isImagesLibrary
             let effectiveFolder = effectiveFolder(isFlat: isFlat)
             async let itemsTask = client.fetchItems(
                 libraryId: library.id,
@@ -889,8 +969,13 @@ struct ItemGridView: View {
                 favoritesOnly: favoritesOnly,
                 buckets: selectedBuckets.map(\.rawValue)
             )
-            async let foldersTask: [FolderTile] = effectivelyShowsFolderTiles && search.isEmpty && !favoritesOnly && !isFlat
-                ? client.fetchFolders(libraryId: library.id, parent: folder)
+            let imagesLevel = library.isImagesLibrary && search.isEmpty && !favoritesOnly
+            async let foldersTask: [FolderTile] = (effectivelyShowsFolderTiles || imagesLevel) && search.isEmpty && !favoritesOnly && !isFlat
+                ? client.fetchFolders(libraryId: library.id, parent: folder, images: library.isImagesLibrary)
+                : []
+            // Bilder direkt in diesem Ordner — best effort, ein älterer Server liefert 404.
+            async let imagesTask: [LibraryImage] = imagesLevel
+                ? ((try? await client.fetchLibraryImages(libraryId: library.id, folder: folder)) ?? [])
                 : []
             // Fired in parallel with the items search — the actor row above the grid
             // must not delay/be delayed by the item results (mirrors the browser, which
@@ -934,7 +1019,14 @@ struct ItemGridView: View {
             // `groupVariants`, was missing entirely here (real bug hit 2026-08-19: user
             // saw duplicate movies as two separate tiles).
             items = groupVariants(fetchedItems)
-            folders = sortFolderTiles(try await foldersTask)
+            var fetchedFolders = try await foldersTask
+            // Ordner OHNE Drilldown in einer Bilder-Bibliothek: Videos bleiben rekursiv flach,
+            // aber Unterordner mit Bildern bleiben als Kachel erreichbar (Browser 1.6.21).
+            if library.isImagesLibrary, !effectivelyShowsFolderTiles {
+                fetchedFolders = fetchedFolders.filter { ($0.imageCount ?? 0) > 0 }
+            }
+            folders = sortFolderTiles(fetchedFolders)
+            images = sortImages(await imagesTask)
             searchPeople = await peopleTask
             let titleIds = Set(itemsResult.items.map(\.id))
             genreItems = groupVariants(await genreTask.filter { !titleIds.contains($0.id) })
@@ -1031,6 +1123,18 @@ struct ItemGridView: View {
     // Gruppe, in der Annahme, Namen blieben ohnehin immer alphabetisch — falsch, `ascending`
     // soll auch hier umkehren, der Server liefert aber IMMER aufsteigend (NATSORT). Jetzt
     // ebenfalls client-seitig sortiert.
+    /// Bilder der Ebene: „Hinzugefügt" nach `addedAt`, sonst
+    /// Server-Reihenfolge (Name) — wie `sortImagesLevel` im Browser.
+    private func sortImages(_ list: [LibraryImage]) -> [LibraryImage] {
+        func key(_ v: String?) -> String { (v ?? "").replacingOccurrences(of: "T", with: " ") }
+        switch sort {
+        case .added:
+            return list.sorted { ascending ? key($0.addedAt) < key($1.addedAt) : key($0.addedAt) > key($1.addedAt) }
+        default:
+            return list
+        }
+    }
+
     private func sortFolderTiles(_ tiles: [FolderTile]) -> [FolderTile] {
         func precedes<T: Comparable>(_ a: T?, _ b: T?, ascending: Bool) -> Bool {
             switch (a, b) {
@@ -1145,7 +1249,7 @@ struct FolderCard: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    Text("\(tile.itemCount)")
+                    Text(countLabel)
                         .font(.caption2.bold())
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(.black.opacity(0.6), in: Capsule())
@@ -1177,11 +1281,22 @@ struct FolderCard: View {
         }
     }
 
+    /// Anzahl unten rechts; in Bilder-Bibliotheken „N · M Bilder" bzw. nur „M Bilder".
+    private var countLabel: String {
+        let images = tile.imageCount ?? 0
+        guard images > 0 else { return "\(tile.itemCount)" }
+        let imageText = images == 1 ? "1 Bild" : "\(images) Bilder"
+        return tile.itemCount > 0 ? "\(tile.itemCount) · \(imageText)" : imageText
+    }
+
     private var posterURL: URL? {
         if let metadataId = tile.metadataId, let url = client.posterURL(metadataId: metadataId) {
             return url
         }
         if tile.thumbItemId > 0, let url = client.thumbURL(itemId: tile.thumbItemId) {
+            return url
+        }
+        if let imageId = tile.thumbImageId, imageId > 0, let url = client.imageThumbURL(imageId: imageId) {
             return url
         }
         return nil

@@ -100,7 +100,12 @@ public struct Library: Codable, Identifiable, Hashable {
     public let onHome: Bool
     public let sortOrder: Int?
     public let channelLabelOnTop: Bool?
+    /// Server 1.6.12+: Bibliothek liest zusätzlich Bilder ein („🖼 Bilder"). Optional, damit
+    /// ältere Server (ohne Feld) weiter dekodieren.
+    public let imagesEnabled: Bool?
 
+    /// Bilder-Bibliothek: Ordner-Struktur zählt immer (nie flatten, Browser 1.6.20).
+    public var isImagesLibrary: Bool { (imagesEnabled ?? false) && kind != "music" }
     public var isMovies: Bool { kind == "movies" }
     public var isTV: Bool { kind == "tv" }
     public var isPrivate: Bool { kind == "private" }
@@ -734,6 +739,10 @@ public struct FolderTile: Decodable, Identifiable, Hashable {
     /// (`internal/store/sqlite.go`/`folder_nav.go`). Ermöglicht Sortierung von Ordner-/Show-
     /// Kacheln nach "Hinzugefügt" — der Browser sortiert Kacheln bisher immer nur alphabetisch.
     public let addedAt: String?
+    /// Bilder-Bibliotheken (Server 1.6.12+, nur mit `?images=1`): Bilder in/unter diesem
+    /// Ordner + Vorschaubild. Reine Bild-Ordner haben `itemCount` 0.
+    public let imageCount: Int?
+    public let thumbImageId: Int64?
 
     public var id: String { name }
     public var displayName: String { name.components(separatedBy: "/").last ?? name }
@@ -756,6 +765,19 @@ public struct FolderTile: Decodable, Identifiable, Hashable {
         }
         return episodes
     }
+}
+
+// MARK: - Bilder (Bilder-Bibliotheken, Server 1.6.12+)
+
+/// Bild einer Bilder-Bibliothek (`GET /api/libraries/{id}/images?folder=`).
+public struct LibraryImage: Decodable, Identifiable, Hashable {
+    public let id: Int64
+    public let relPath: String
+    public let title: String
+    public let width: Int?
+    public let height: Int?
+    public let sizeBytes: Int64?
+    public let addedAt: String?
 }
 
 // MARK: - Resume

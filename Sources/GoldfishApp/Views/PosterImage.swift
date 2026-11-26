@@ -125,7 +125,7 @@ typealias PlatformImage = NSImage
 typealias PlatformImage = UIImage
 #endif
 
-private extension Image {
+extension Image {
     init(platformImage: PlatformImage) {
         #if os(macOS)
         self.init(nsImage: platformImage)

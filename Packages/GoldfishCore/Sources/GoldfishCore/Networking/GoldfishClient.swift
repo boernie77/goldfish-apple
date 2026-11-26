@@ -691,11 +691,22 @@ public final class GoldfishClient: ObservableObject {
         return try await perform("/api/libraries/\(libraryId)/catalog", query: query)
     }
 
-    public func fetchFolders(libraryId: Int64, parent: String? = nil) async throws -> [FolderTile] {
+    public func fetchFolders(libraryId: Int64, parent: String? = nil, images: Bool = false) async throws -> [FolderTile] {
         var query: [URLQueryItem] = []
         if let parent, !parent.isEmpty { query.append(URLQueryItem(name: "parent", value: parent)) }
+        // Bilder-Bibliotheken: reine Bild-Ordner + imageCount mitliefern (Server 1.6.12+).
+        if images { query.append(URLQueryItem(name: "images", value: "1")) }
         return try await perform("/api/libraries/\(libraryId)/folders", query: query)
     }
+
+    /// Bilder, die DIREKT in `folder` liegen (nil/"" = Wurzel).
+    public func fetchLibraryImages(libraryId: Int64, folder: String?) async throws -> [LibraryImage] {
+        try await perform("/api/libraries/\(libraryId)/images",
+                          query: [URLQueryItem(name: "folder", value: folder ?? "")])
+    }
+
+    public func imageThumbURL(imageId: Int64) -> URL? { assetURL("/api/images/\(imageId)/thumb") }
+    public func imageFileURL(imageId: Int64) -> URL? { assetURL("/api/images/\(imageId)/file") }
 
     // MARK: - Resume
 
