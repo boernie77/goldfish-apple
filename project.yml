@@ -270,8 +270,8 @@ targets:
         # Staffeln füllen 2 Spalten. SICHTBARE Version 1.14 -> 1.15, Build 219 -> 220.
         # Build 221 (2026-10-16): Genre-Sektion in der Suche (Server ab 1.5.12) und
         # Standard-Streamingqualität in den Einstellungen. 1.15 -> 1.16, Build 220 -> 221.
-        CFBundleShortVersionString: "1.24"
-        CFBundleVersion: "236"
+        CFBundleShortVersionString: "1.25"
+        CFBundleVersion: "237"
         # Keine Export-Compliance-Abfrage mehr in App Store Connect: nur Standard-Verschlüsselung
         # (HTTPS/TLS des Systems), keine eigene/nicht-ausgenommene Kryptografie.
         ITSAppUsesNonExemptEncryption: false
