@@ -16,10 +16,12 @@ struct ImageViewerStart: Identifiable, Hashable {
 /// Vollbild-Bildbetrachter mit Diashow für Bilder-Bibliotheken (Server 1.6.12+) —
 /// Pendant zu `imageviewer.js` im Browser.
 ///
-/// - iOS: Wischen blättert (Page-TabView), Tippen blendet die Leiste ein/aus.
+/// - iOS: Wischen blättert (Page-TabView), Tippen blendet die Leiste ein/aus; Zoomen per
+///   Pinch, Doppeltippen (auf die Tippstelle bzw. zurück), gezoomt verschiebt Ziehen das Bild.
+///   Bis zur Originalgröße (1 Bildpixel = 1 Gerätepixel) und darüber.
 /// - tvOS: ◀/▶ auf der Fernbedienung blättert, Play/Pause bzw. Klick startet/stoppt die
 ///   Diashow, Menü/Zurück schließt. Kein `Menu` (öffnet auf tvOS nichts, AGENTS.md).
-/// - macOS: ←/→ blättern, Leertaste = Diashow, Esc schließt.
+/// - macOS: ←/→ blättern, Leertaste = Diashow, Esc schließt; Trackpad-Pinch/Doppelklick zoomt.
 struct ImageViewerView: View {
     let images: [LibraryImage]
     @State private var index: Int
@@ -75,20 +77,16 @@ struct ImageViewerView: View {
         #if os(iOS)
         TabView(selection: $index) {
             ForEach(Array(images.enumerated()), id: \.element.id) { i, image in
-                FullImage(url: client.imageFileURL(imageId: image.id))
+                FullImage(url: client.imageFileURL(imageId: image.id), onTap: { controlsVisible.toggle() })
                     .tag(i)
-                    .onTapGesture { controlsVisible.toggle() }
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .ignoresSafeArea()
         #else
-        FullImage(url: client.imageFileURL(imageId: images[index].id))
+        FullImage(url: client.imageFileURL(imageId: images[index].id), onTap: { controlsVisible.toggle() })
             .id(images[index].id)
             .transition(.opacity)
-            #if os(macOS)
-            .onTapGesture { controlsVisible.toggle() }
-            #endif
         #endif
     }
 
@@ -145,15 +143,54 @@ struct ImageViewerView: View {
 /// Lädt ein Originalbild und zeigt es vollständig (aspect-fit).
 private struct FullImage: View {
     let url: URL?
+    var onTap: () -> Void = {}
     @State private var image: PlatformImage?
     @State private var failed = false
+    #if os(macOS)
+    @State private var zoom: CGFloat = 1
+    @State private var baseZoom: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var baseOffset: CGSize = .zero
+    #endif
 
     var body: some View {
         ZStack {
             if let image {
+                #if os(iOS)
+                ZoomableImage(image: image, onSingleTap: onTap)
+                    .ignoresSafeArea()
+                #elseif os(macOS)
                 Image(platformImage: image)
                     .resizable()
                     .scaledToFit()
+                    .scaleEffect(zoom)
+                    .offset(offset)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { zoom = min(8, max(1, baseZoom * $0)) }
+                            .onEnded { _ in
+                                baseZoom = zoom
+                                if zoom <= 1.001 { offset = .zero; baseOffset = .zero }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture()
+                            .onChanged { if zoom > 1.001 { offset = CGSize(width: baseOffset.width + $0.translation.width,
+                                                                          height: baseOffset.height + $0.translation.height) } }
+                            .onEnded { _ in baseOffset = offset }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if zoom > 1.001 { zoom = 1; baseZoom = 1; offset = .zero; baseOffset = .zero }
+                            else { zoom = 2.5; baseZoom = 2.5 }
+                        }
+                    }
+                    .onTapGesture { onTap() }
+                #else
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFit()
+                #endif
             } else if failed {
                 Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
             } else {
@@ -173,3 +210,86 @@ private struct FullImage: View {
         }
     }
 }
+
+#if os(iOS)
+/// Zoombare Bildansicht auf Basis von UIScrollView (Pinch, Doppeltippen, Verschieben).
+/// Maximalzoom reicht mindestens bis zur Originalgröße (1 Bildpixel = 1 Gerätepixel).
+private struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
+    var onSingleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSingleTap: onSingleTap) }
+
+    func makeUIView(context: Context) -> ZoomScrollView {
+        let sv = ZoomScrollView()
+        sv.delegate = context.coordinator
+        sv.minimumZoomScale = 1
+        sv.maximumZoomScale = 6
+        sv.bouncesZoom = true
+        sv.showsHorizontalScrollIndicator = false
+        sv.showsVerticalScrollIndicator = false
+        sv.contentInsetAdjustmentBehavior = .never
+        sv.backgroundColor = .clear
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        sv.addSubview(iv)
+        sv.imageView = iv
+        context.coordinator.imageView = iv
+
+        let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
+        double.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(double)
+        let single = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.singleTap))
+        single.require(toFail: double)
+        sv.addGestureRecognizer(single)
+        return sv
+    }
+
+    func updateUIView(_ uiView: ZoomScrollView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onSingleTap: () -> Void
+        weak var imageView: UIImageView?
+        init(onSingleTap: @escaping () -> Void) { self.onSingleTap = onSingleTap }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        @objc func singleTap() { onSingleTap() }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let sv = g.view as? UIScrollView, let iv = imageView else { return }
+            if sv.zoomScale > 1.01 {
+                sv.setZoomScale(1, animated: true)
+            } else {
+                let target = min(sv.maximumZoomScale, 3)
+                let p = g.location(in: iv)
+                let w = sv.bounds.width / target, h = sv.bounds.height / target
+                sv.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
+            }
+        }
+    }
+}
+
+/// UIScrollView, das das Bild im eingepassten Zustand auf die Fläche legt und den
+/// Maximalzoom aus der Bildgröße ableitet (mindestens Originalgröße in Gerätepixeln).
+final class ZoomScrollView: UIScrollView {
+    var imageView: UIImageView?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let iv = imageView, let img = iv.image, bounds.width > 0, bounds.height > 0 else { return }
+        if zoomScale <= 1.0001 {
+            iv.frame = bounds
+            contentSize = bounds.size
+        }
+        // Bildpunkte je Gerätepixel: bei Zoom z zeigt ein Bildpixel z·fit/screenScale Punkte.
+        let fit = min(bounds.width / max(img.size.width, 1), bounds.height / max(img.size.height, 1))
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        let actual = fit > 0 ? 1 / (fit * screenScale) : 1
+        maximumZoomScale = max(6, actual * 2)
+    }
+}
+#endif
