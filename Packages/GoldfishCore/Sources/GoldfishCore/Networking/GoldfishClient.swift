@@ -522,8 +522,10 @@ public final class GoldfishClient: ObservableObject {
     /// repeated `folderSel=<libId>:<relPath>` query params (CLAUDE.md "Ordner-Scoping für
     /// Shuffle" / `ItemFilter.Folders`) — no server change needed. `libraryId`/`libraryIds`
     /// stay for the PER-LIBRARY shuffle inside `ItemGridView`, unrelated to the global scope.
-    public func randomItem(libraryId: Int64? = nil, libraryIds: [Int64]? = nil, folderSelections: [ShuffleFolderSelection]? = nil, folder: String? = nil, search: String? = nil) async throws -> Item {
+    public func randomItem(libraryId: Int64? = nil, libraryIds: [Int64]? = nil, folderSelections: [ShuffleFolderSelection]? = nil, folder: String? = nil, search: String? = nil, playlistId: String? = nil) async throws -> Item {
         var query: [URLQueryItem] = []
+        // "any" = zufällig aus irgendeiner Video-Playlist (Playlist-Übersicht, Server ab 1.5.x; ab 1.6.35 nur Video-Playlists).
+        if let playlistId { query.append(URLQueryItem(name: "playlistId", value: playlistId)) }
         if let folderSelections, !folderSelections.isEmpty {
             for sel in folderSelections {
                 query.append(URLQueryItem(name: "folderSel", value: "\(sel.libraryId):\(sel.folder)"))

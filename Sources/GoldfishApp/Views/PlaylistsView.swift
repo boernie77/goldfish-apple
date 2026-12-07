@@ -12,12 +12,36 @@ struct PlaylistsView: View {
     // clientseitig, wie bei `CollectionsView` (keine Server-Suche für diesen Endpunkt, aber
     // auch keine nötig bei einer überschaubaren Playlist-Anzahl).
     @State private var search = ""
+    // A–Z-Leiste wie in den Bibliotheken (filtert die Playlist-Namen).
+    @State private var alphaFilter: String?
+    // Zufällig aus irgendeiner Video-Playlist (wie 🎲 im Browser, `playlistId=any`).
+    @State private var randomItem: Item?
+    @State private var isLoadingRandom = false
+    @State private var randomError: String?
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     private let columns = [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 16, alignment: .top)]
 
     private var filteredPlaylists: [Playlist] {
-        guard !search.isEmpty else { return playlists }
-        return playlists.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        var result = playlists
+        if !search.isEmpty { result = result.filter { $0.name.localizedCaseInsensitiveContains(search) } }
+        return result.filter { AlphabetSidebar.matches($0.name, alphaFilter) }
+    }
+
+    private var randomContext: RandomContext {
+        RandomContext(libraryId: nil, folder: nil, search: nil, playlistId: "any")
+    }
+
+    private func playRandom() async {
+        isLoadingRandom = true
+        defer { isLoadingRandom = false }
+        do {
+            randomItem = try await client.randomItem(playlistId: "any")
+        } catch {
+            randomError = "Kein Video in deinen Playlists gefunden."
+        }
     }
 
     var body: some View {
@@ -42,6 +66,20 @@ struct PlaylistsView: View {
                         }
                     }
                     .padding()
+                    #if os(tvOS)
+                    .padding(.trailing, 60)
+                    .focusSection()
+                    #else
+                    .padding(.trailing, 22)
+                    #endif
+                }
+                .overlay(alignment: .trailing) {
+                    AlphabetSidebar(selected: $alphaFilter)
+                        .padding(.trailing, 4)
+                        #if os(tvOS)
+                        .offset(y: 40)
+                        .focusSection()
+                        #endif
                 }
             }
         }
@@ -82,6 +120,19 @@ struct PlaylistsView: View {
             #endif
             ToolbarItem(placement: .primaryAction) {
                 Button {
+                    Task { await playRandom() }
+                } label: {
+                    #if os(tvOS)
+                    Image(systemName: "dice")
+                    #else
+                    Label("Zufällig abspielen", systemImage: "dice")
+                    #endif
+                }
+                .disabled(playlists.isEmpty || isLoadingRandom)
+                .help("Zufälliges Video aus irgendeiner Playlist")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
                     newName = ""
                     showingCreate = true
                 } label: {
@@ -102,6 +153,26 @@ struct PlaylistsView: View {
                 Task { await create() }
             }
         }
+        .alert("Zufall", isPresented: Binding(get: { randomError != nil }, set: { if !$0 { randomError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(randomError ?? "")
+        }
+        #if os(macOS)
+        .onChange(of: randomItem) { newValue in
+            guard let newValue else { return }
+            PlayerLaunchCoordinator.shared.present(
+                PlayerLaunchRequest(item: newValue, queue: [], queueIndex: nil, randomContext: randomContext, startFromBeginning: false),
+                openWindow: openWindow)
+            randomItem = nil
+        }
+        #else
+        .fullScreenCoverCompat(isPresented: Binding(get: { randomItem != nil }, set: { if !$0 { randomItem = nil } })) {
+            if let randomItem {
+                PlayerView(item: randomItem, randomContext: randomContext)
+            }
+        }
+        #endif
         .task { await load() }
         .refreshable { await load() }
     }

@@ -21,6 +21,8 @@ struct RandomContext {
     var folderSelections: [ShuffleFolderSelection]? = nil
     let folder: String?
     let search: String?
+    /// "any" = Zufall über alle Video-Playlists (Playlist-Übersicht); sonst nil.
+    var playlistId: String? = nil
 }
 
 /// Ein Untertitel-Cue aus einer WebVTT-Datei (absolute Filmzeit in Sekunden).
@@ -1078,7 +1080,7 @@ struct PlayerView: View {
         }
         isLoadingRandomNext = true
         defer { isLoadingRandomNext = false }
-        guard let next = try? await client.randomItem(libraryId: context.libraryId, libraryIds: context.libraryIds, folderSelections: context.folderSelections, folder: context.folder, search: context.search) else { return }
+        guard let next = try? await client.randomItem(libraryId: context.libraryId, libraryIds: context.libraryIds, folderSelections: context.folderSelections, folder: context.folder, search: context.search, playlistId: context.playlistId) else { return }
         teardown()
         randomHistory.append(next)
         randomHistoryIndex = randomHistory.count - 1
